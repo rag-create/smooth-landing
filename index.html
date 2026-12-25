@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Smooth Landing</title>
+<meta name="claude:search" content="A 3D fighter jet landing game. Hold to lift the plane, touch down gently on the runway to score, and compare best scores by name and country on a leaderboard.">
+<style>
+:root{box-sizing:border-box;--bg:#eef3f6;--ink:#14293a;--line:#c5d3dd;color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1a25;--ink:#eef3f6;--line:#2c4355;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0d1a25;--ink:#eef3f6;--line:#2c4355;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding:12px}
+h1{font-size:22px;margin:0 0 8px}
+.row{display:flex;gap:8px;margin-bottom:8px}
+input{flex:1;min-width:0;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit}
+canvas{width:100%;border-radius:8px;touch-action:none;user-select:none;-webkit-user-select:none}
+.pad{display:flex;gap:8px;margin:8px 0}
+button{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.pad button{flex:1;min-height:76px;font-size:26px;touch-action:none}
+.pad small{display:block;font-size:12px}
+#go{flex:2;background:#e8590c;border-color:#e8590c;color:#fff;font-weight:700;font-size:20px}
+#go:active{transform:scale(.96)}
+table{width:100%;border-collapse:collapse}
+td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+main{padding:6px 10px}
+h1{font-size:18px;margin:0 0 4px}
+#stage{width:min(100%,calc((100vh - 270px)*20/23));width:min(100%,calc((100dvh - 270px)*20/23));min-width:240px;margin:auto}
+.pad button{min-height:68px}
+</style>
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+</head>
+<body>
+<main>
+<h1>Smooth Landing ✈️ Lost x</h1>
+<div class="row"><input id="nm" maxlength="20" placeholder="Aapka naam" aria-label="Name"><input id="co" maxlength="30" placeholder="Country" aria-label="Country"></div>
+<div id="stage" style="position:relative"><canvas id="gl" width="400" height="460" style="display:block;aspect-ratio:20/23"></canvas><canvas id="c" width="400" height="460" aria-label="3D game area" style="position:absolute;inset:0;height:100%"></canvas></div>
+<input id="th" type="hidden" value="40">
+<div class="pad"><button id="dn" aria-label="Speed kam">−<small>Speed kam</small></button><button id="go">✈️ START</button><button id="up" aria-label="Speed zyada">+<small>Speed zyada</small></button></div>
+<p id="spd" style="text-align:center;margin:0 0 8px">Speed power: 40%</p>
+<button id="br" onclick="speak();this.blur()">🔊 Rules sunein</button>
+<button id="vw" onclick="nextView();this.blur()">Rear view (badlo)</button>
+<button id="mu" onclick="muted=!muted;if(muted)try{speechSynthesis.cancel()}catch(e){};this.textContent=muted?'Sound band':'Sound chalu';this.blur()">Sound chalu</button>
+<p id="day"></p>
+<p>Hawa mein: dabaye rakho to plane upar, chhodo to neeche. Zameen par: dabaye rakho to brake. Nose ko laal line par roko.</p>
+<button id="sh" hidden>Score card copy karo</button><p id="card"></p>
+<p id="msg" role="status">Leaderboard load ho raha hai…</p>
+<h1>Leaderboard</h1>
+<p id="stats"></p>
+<table><thead><tr><th>#</th><th>Name</th><th>Country</th><th>Best</th></tr></thead><tbody id="tb"></tbody></table>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const $=i=>document.getElementById(i),g=$('c').getContext('2d');
+let p,state='ready',hold=false,text='Tap karke shuru karo',db,id;
+try{$('nm').value=localStorage.nm||'';$('co').value=localStorage.co||''}catch(e){}
+let fuel=100,fx=[],shake=0,stars=0,lines=[],muted=false,ac,eng,vol,tick=0;
+function audio(){
+ try{
+  if(!ac){ac=new(window.AudioContext||window.webkitAudioContext)();eng=ac.createOscillator();eng.type='sawtooth';vol=ac.createGain();vol.gain.value=0;const f=ac.createBiquadFilter();f.type='lowpass';f.frequency.value=420;eng.connect(f);f.connect(vol);vol.connect(ac.destination);eng.start()}
+  if(ac.state==='suspended')ac.resume()
+ }catch(e){ac=null}
+}
+function tone(freq,dur,type='square',v=.15,to=freq,when=0){
+ if(!ac||muted)return;
+ const t=ac.currentTime+when,o=ac.createOscillator(),a=ac.createGain();o.type=type;o.frequency.setValueAtTime(freq,t);o.frequency.exponentialRampToValueAtTime(to,t+dur);a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(a);a.connect(ac.destination);o.start(t);o.stop(t+dur)
+}
+const buzz=v=>{try{if(!muted&&navigator.vibrate)navigator.vibrate(v)}catch(e){}};
+function burst(n,color,spread,up,size,life){for(let i=0;i<n;i++)fx.push({x:(Math.random()-.5)*5,y:1,z:-p.x*3+(Math.random()-.5)*5,vx:(Math.random()-.5)*spread,vy:Math.random()*up,vz:(Math.random()-.5)*spread,c:color,s:size*(.5+Math.random()),t:life,m:life})}
+let briefed=false,holder=null;
+function speak(){
+ try{
+  const sy=window.speechSynthesis;if(!sy||muted)return false;sy.cancel();
+  const hi=sy.getVoices().find(v=>/^hi/i.test(v.lang));
+  const w={'Saaf mausam':'साफ़ मौसम','Tez hawa ke jhatke':'तेज़ हवा के झटके','Ghana kohra':'घना कोहरा','Engine kamzor':'इंजन कमज़ोर'}[ch];
+  const a={Delhi:'दिल्ली',Mumbai:'मुंबई',Bengaluru:'बेंगलुरु',Kolkata:'कोलकाता',Chennai:'चेन्नई',Goa:'गोवा',Leh:'लेह',Jaipur:'जयपुर',Patna:'पटना'}[port];
+  const u=new SpeechSynthesisUtterance(hi?'आज का एयरपोर्ट '+a+'। मौसम: '+w+'। नियम सुनिए। बटन दबाए रखो तो प्लेन ऊपर जाएगा, छोड़ो तो नीचे। रनवे पर धीरे से उतरो। ज़मीन पर बटन दबाकर ब्रेक लगाओ, और लाल लाइन पर रुको। फ्यूल का ध्यान रखो।'
+  :'Aaj ka airport '+port+'. Mausam: '+ch+'. Button dabaye rakho to plane upar, chhodo to neeche. Runway par dheere se utro. Zameen par dabakar brake lagao, aur laal line par ruko. Fuel ka dhyan rakho.');
+  u.lang=hi?'hi-IN':'en-IN';if(hi)u.voice=hi;u.rate=.95;sy.speak(u);return true
+ }catch(e){return false}
+}
+const power=d=>{const v=Math.max(0,Math.min(100,+$('th').value+d));$('th').value=v;$('spd').textContent='Speed power: '+v+'%';buzz(15)};
+function press(){
+ audio();
+ if(state==='fly'||state==='roll'){hold=true;return}
+ if(!$('nm').value.trim()||!$('co').value.trim()){text='Pehle naam aur country likho';return}
+ try{localStorage.nm=$('nm').value;localStorage.co=$('co').value}catch(e){}
+ if(!briefed){briefed=true;if(speak()){text='Rules suno, phir START dabao';state='ready';return}}
+ try{speechSynthesis.cancel()}catch(e){}
+ p={x:20,y:80,vy:0,vx:.98};fuel=100;fx=[];shake=0;stars=0;lines=[];state='fly';hold=true;$('sh').hidden=true;$('card').textContent=''
+}
+function full(){
+ try{const e=document.documentElement;if(!document.fullscreenElement&&e.requestFullscreen)e.requestFullscreen().then(()=>screen.orientation.lock('portrait')).catch(()=>{})}catch(e){}
+}
+let tap=null;
+$('c').onpointerdown=$('go').onpointerdown=e=>{e.preventDefault();holder=e.pointerId;if(state==='fly'||state==='roll')press();else tap=e.pointerId};
+onpointerup=e=>{if(e.pointerId===holder)hold=false;if(e.pointerId===tap){tap=null;full();press();hold=false}};
+onpointercancel=e=>{if(e.pointerId===holder)hold=false;if(e.pointerId===tap)tap=null};
+$('go').oncontextmenu=e=>e.preventDefault();
+$('up').onpointerdown=e=>{e.preventDefault();power(10)};
+$('dn').onpointerdown=e=>{e.preventDefault();power(-10)};
+addEventListener('keydown',e=>{if(e.target.tagName!=='INPUT'&&(e.code==='ArrowUp'||e.code==='ArrowDown')){e.preventDefault();power(e.code==='ArrowUp'?10:-10)}});
+onkeydown=e=>{if(e.code==='Space'&&e.target.tagName!=='INPUT'){e.preventDefault();if(!e.repeat)press()}};
+onkeyup=e=>{if(e.code==='Space')hold=false};
+const n=Math.floor(Date.now()/864e5);
+const port=['Delhi','Mumbai','Bengaluru','Kolkata','Chennai','Goa','Leh','Jaipur','Patna'][n%9];
+const ch=['Saaf mausam','Tez hawa ke jhatke','Ghana kohra','Engine kamzor'][n%4];
+$('day').textContent='Aaj: '+port+' airport · '+ch;
+function end(score,t){state='done';hold=false;text=t+' Score: '+score;
+ stars=score>=850?3:score>=600?2:score>0?1:0;
+ if(score>0){for(let i=0;i<stars;i++)tone(520+i*200,.18,'triangle',.2,520+i*200,.25+i*.18)}$('sh').hidden=false;$('sh').onclick=async()=>{const m='Lost x · Smooth Landing · '+port+' ('+ch+') · '+score+'/1000';try{await navigator.clipboard.writeText(m);$('card').textContent='Copy ho gaya: '+m}catch(e){$('card').textContent=m}};save(score)}
+function crash(msg){shake=30;burst(70,'#ff7a18',1.6,1.4,2.2,60);burst(40,'#444',.7,1,4,100);burst(30,'#ffe066',2.5,2,.7,45);tone(120,.8,'sawtooth',.4,30);buzz([200,80,300]);end(0,msg)}
+function step(){
+ tick++;
+ for(const f of fx){f.x+=f.vx;f.y=Math.max(0,f.y+f.vy);f.z+=f.vz;f.vy-=.01;f.t--}
+ fx=fx.filter(f=>f.t>0);shake*=.92;
+ if(state==='roll'){
+  p.vx-=hold?.012:.002;p.x+=Math.max(0,p.vx);
+  if(hold&&p.vx>.2&&tick%3===0){burst(2,'#d8d8d8',.25,.25,1.8,35);if(tick%12===0){tone(900,.15,'sawtooth',.05,650);buzz(30)}}
+  if(p.x>500)return crash('Runway se bahar!');
+  if(p.vx<=0){const stop=Math.round(300*Math.max(0,1-Math.abs(p.x+24-370)/120));lines=['Touchdown: '+Math.round(p.base)+'/700','Laal line: '+stop+'/300'];end(Math.round(p.base+stop),p.msg)}
+  return}
+ if(state!=='fly')return;
+ const th=fuel>0?+$('th').value:0;
+ fuel=Math.max(0,fuel-.1-th*.001);
+ p.vx+=(.5+th*.012-p.vx)*.02;
+ if((fuel<25&&tick%40===0)||(p.y>330&&p.vy>1&&tick%15===0)){tone(fuel<25?880:1200,.12);buzz(40)}
+ const lift=ch==='Engine kamzor'?-.017:-.025,gust=ch==='Tez hawa ke jhatke'?(Math.random()-.5)*.08:0,stall=Math.max(0,.75-p.vx)*.04;
+ p.vy=Math.max(-1.5,Math.min(3,p.vy+(hold&&fuel>0?lift:.012)+gust+stall));p.x+=p.vx;p.y+=p.vy;
+ if(p.y<20){p.y=20;p.vy=0}
+ if(p.x>420&&p.y<400)return crash('Runway chhoot gaya!');
+ if(p.y>=400){const v=p.vy;p.y=400;
+  if(p.x<200)return crash('Runway se pehle utar gaye!');
+  if(v>1.6)return crash('Crash!');
+  p.base=700*(1-Math.max(0,v)/1.6);p.msg=v<.5?'Smooth landing!':v<1?'Achhi landing.':'Jhatke wali landing.';p.vy=0;state='roll';hold=false;shake=3+Math.max(0,v)*9;burst(25,'#e6e6e6',.6,.5,2,45);if(v>=1)burst(20,'#ffd34d',1.4,.8,.6,30);tone(1100,.35,'sawtooth',.09,500);tone(90,.3,'sine',.2+Math.max(0,v)*.2,40);buzz(Math.round(40+Math.max(0,v)*120))}
+ 
+}
+let R,S,C,jet,flame,sun,ground,strip,view=0;
+const movers=[],far=[],names=['Rear view','Cockpit view','Side view'];
+function nextView(){view=(view+1)%3;$('vw').textContent=names[view]+' (badlo)'}
+addEventListener('keydown',e=>{if(e.code==='KeyV'&&e.target.tagName!=='INPUT')nextView()});
+const hud=(t,y,z=18)=>{g.font='bold '+z+'px system-ui';g.textAlign='center';g.lineWidth=4;g.strokeStyle='rgba(0,0,0,.6)';g.strokeText(t,200,y);g.fillStyle='#fff';g.fillText(t,200,y)};
+function build(){
+ const T=THREE,fog=ch==='Ghana kohra';
+ R=new T.WebGLRenderer({canvas:$('gl'),antialias:true});R.setPixelRatio(Math.min(2,devicePixelRatio));R.setSize(400,460,false);R.shadowMap.enabled=true;
+ S=new T.Scene();C=new T.PerspectiveCamera(58,400/460,1,6000);
+ const sky=fog?0xc5ccd1:0x9cc3e6;S.background=new T.Color(sky);S.fog=new T.Fog(sky,fog?60:500,fog?520:3200);
+ S.add(new T.HemisphereLight(0xcfe6ff,0x4a5a35,.75));
+ sun=new T.DirectionalLight(0xfff0d0,.95);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+ const sc=sun.shadow.camera;sc.left=sc.bottom=-60;sc.right=sc.top=60;sc.far=800;S.add(sun,sun.target);
+ const mat=(c,m=0,r=.9)=>new T.MeshStandardMaterial({color:c,metalness:m,roughness:r});
+ const add=(geo,m,x,y,z,par=S)=>{const o=new T.Mesh(geo,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;par.add(o);return o};
+ const box=(w,h,d,c,x,y,z,par)=>add(new T.BoxGeometry(w,h,d),mat(c),x,y,z,par);
+ const tex=(w,h,base,paint)=>{const k=document.createElement('canvas');k.width=w;k.height=h;const q=k.getContext('2d');q.fillStyle=base;q.fillRect(0,0,w,h);for(let i=0;i<w*h/12;i++){q.fillStyle=Math.random()<.5?'rgba(0,0,0,.12)':'rgba(255,255,255,.07)';q.fillRect(Math.random()*w,Math.random()*h,2,2)}if(paint)paint(q);const t=new T.CanvasTexture(k);t.anisotropy=8;return t};
+ const grass=tex(256,256,'#55703a');grass.wrapS=grass.wrapT=T.RepeatWrapping;grass.repeat.set(80,80);
+ ground=add(new T.PlaneGeometry(8000,8000),new T.MeshStandardMaterial({map:grass}),0,-.3,-1500);ground.rotation.x=-Math.PI/2;
+ const road=tex(256,2048,'#3b3e42',q=>{q.fillStyle='#e8e8e2';q.fillRect(8,0,5,2048);q.fillRect(243,0,5,2048);for(let y=200;y<1850;y+=110)q.fillRect(125,y,6,60);q.fillStyle='rgba(10,10,10,.35)';for(let i=0;i<40;i++)q.fillRect(80+Math.random()*90,1450+Math.random()*400,4,80)});
+ road.wrapT=T.RepeatWrapping;road.repeat.set(1,14);strip=add(new T.PlaneGeometry(56,8400),new T.MeshStandardMaterial({map:road,roughness:.85}),0,0,-4770);strip.rotation.x=-Math.PI/2;
+ for(let x=-22;x<=22;x+=6)if(x*x>10)box(3,.1,24,0xe8e8e2,x,.05,-590);
+ box(56,.3,5,0xd00000,0,.1,-1052);
+ for(let z=570;z<2370;z+=30)for(const x of[-31,31])movers.push([add(new T.SphereGeometry(.8,8,8),new T.MeshBasicMaterial({color:0xffd166}),x,1,-z),1800]);
+ for(let i=0;i<420;i++){const x=(Math.random()<.5?-1:1)*(60+Math.random()*500),z=-Math.random()*1800;if(x>50&&x<190&&z<-700&&z>-1100)continue;const h=6+Math.random()*9;movers.push([add(new T.ConeGeometry(h*.35,h,7),mat(0x2f5130),x,h/2,z),1800])}
+ box(50,18,140,0xd9d4c7,130,9,-900);box(1,7,132,0x2b4a63,104.5,10,-900);box(9,55,9,0xcfcac0,90,27,-780);box(18,9,18,0x243b4f,90,58,-780);
+ for(let i=0;i<22;i++){const h=120+Math.random()*220;const o=add(new T.ConeGeometry(h*1.7,h,6),mat(0x6c7f8e),-2400+i*230,h/2-5,-2700-Math.random()*400);far.push([o,o.position.z])}
+ jet=new T.Group();S.add(jet);const body=mat(0x8a949d,.65,.38),dark=mat(0x2a3036,.5,.5);
+ const cyl=(a,b,l,m,z)=>{add(new T.CylinderGeometry(a,b,l,20),m,0,0,z,jet).rotation.x=-Math.PI/2};
+ cyl(1.5,1.7,16,body,0);cyl(.05,1.5,8,body,-12);cyl(1.7,1.2,3,dark,9.5);
+ const wing=(pts,x,y,rz)=>{const h=new T.Shape(pts.map(a=>new T.Vector2(a[0],a[1])));const o=add(new T.ExtrudeGeometry(h,{depth:.25,bevelEnabled:false}),body,x,y,0,jet);o.rotation.set(Math.PI/2,0,rz)};
+ wing([[-11,5],[-1,-4],[1,-4],[11,5],[11,6.5],[-11,6.5]],0,0,0);
+ wing([[-5,10],[0,6],[5,10],[5,11],[-5,11]],0,.3,0);
+ const fin=new T.Shape([[4,0],[10,6],[12,6],[10,0]].map(a=>new T.Vector2(a[0],a[1])));
+ for(const x of[-1.2,1.2]){const o=add(new T.ExtrudeGeometry(fin,{depth:.2,bevelEnabled:false}),body,x,1,0,jet);o.rotation.set(0,-Math.PI/2,0)}
+ add(new T.SphereGeometry(1.2,20,14),mat(0x14222e,.9,.08),0,1.2,-5,jet).scale.set(.85,.8,2.4);
+ for(const[x,z]of[[0,-8],[-3,3],[3,3]]){box(.35,2.6,.35,0x555555,x,-2.2,z,jet);add(new T.CylinderGeometry(.8,.8,.7,14),mat(0x111111),x,-3.2,z,jet).rotation.z=Math.PI/2}
+ flame=add(new T.ConeGeometry(1,7,16),new T.MeshBasicMaterial({color:0xff8a1f,transparent:true,opacity:.85}),0,0,14.5,jet);flame.rotation.x=Math.PI/2;flame.castShadow=false;
+}
+function draw(){
+ g.clearRect(0,0,400,460);
+ const q=p||{x:20,y:80,vy:0,vx:0},alt=400-q.y,y=alt*.5+4,z=-q.x*3;
+ if(R){
+  jet.position.set(0,y,z);jet.rotation.x=-q.vy*.08;jet.rotation.z=ch==='Tez hawa ke jhatke'&&state==='fly'?Math.sin(Date.now()/180)*.08:0;
+  flame.visible=state==='fly';flame.scale.y=.3+$('th').value/80+Math.random()*.15;
+  jet.visible=view!==1;
+  if(view===0){C.position.set(0,y+13,z+52);C.lookAt(0,y*.7,z-60)}
+  else if(view===1){C.position.set(0,y+2.5,z-6);C.lookAt(0,y-18-q.vy*8,z-200)}
+  else{C.position.set(55,y+6,z);C.lookAt(0,y*.85,z-8)}
+  ground.position.z=-1500+Math.round(z/100)*100;
+  strip.position.z=-4770-600*Math.floor(Math.max(0,-z-600)/600);
+  for(const[o,n]of movers){while(o.position.z>z+80)o.position.z-=n;while(o.position.z<z+80-n)o.position.z+=n}
+  for(const[o,b]of far)o.position.z=b+z;
+  if(shake>.3){C.position.x+=(Math.random()-.5)*shake*.3;C.position.y+=(Math.random()-.5)*shake*.3}
+  sun.position.set(80,y+200,z+60);sun.target.position.set(0,y,z);
+  R.render(S,C);
+  C.updateMatrixWorld();const v=new THREE.Vector3();
+  for(const f of fx){v.set(f.x,f.y,f.z);const d=v.distanceTo(C.position);v.project(C);if(v.z>1)continue;g.globalAlpha=f.t/f.m*.8;g.fillStyle=f.c;g.beginPath();g.arc((v.x+1)*200,(1-v.y)*230,Math.min(40,f.s*420/Math.max(8,d)),0,7);g.fill()}
+  g.globalAlpha=1}
+ if(view===1){g.fillStyle='#1b2127';g.beginPath();g.moveTo(0,460);g.lineTo(0,370);g.quadraticCurveTo(200,310,400,370);g.lineTo(400,460);g.fill();g.strokeStyle='#1b2127';g.lineWidth=14;g.beginPath();g.moveTo(10,380);g.lineTo(60,0);g.moveTo(390,380);g.lineTo(340,0);g.stroke();g.strokeStyle='#5dff8f';g.lineWidth=2;g.strokeRect(182,212,36,1);g.strokeRect(200,196,1,32)}
+ if(state==='fly'||state==='roll'){hud('Lost x \u00b7 Height '+Math.round(alt)+' \u00b7 Speed '+Math.round(q.vx*150),26,15);hud(state==='roll'?'Brake! Dabaye rakho':'Sink '+Math.max(0,q.vy).toFixed(1)+' (0.5 se kam = smooth)',445,16)}
+ else if(state==='done'){
+  g.fillStyle='rgba(0,0,0,.5)';g.fillRect(20,100,360,210);
+  hud(stars===3?'PERFECT!':stars===2?'GOOD!':stars===1?'HARD':'FAILED',140,32);
+  hud('\u2605'.repeat(stars)+'\u2606'.repeat(3-stars),178,32);
+  hud(text,212,15);lines.forEach((l,i)=>hud(l,238+i*22,15));hud('Dobara khelne ke liye tap karo',294,14)}
+ else hud(text,200);
+ if(state==='fly'){g.fillStyle='rgba(0,0,0,.5)';g.fillRect(100,38,200,10);g.fillStyle=fuel<25?'#ff4d4d':'#5dff8f';g.fillRect(100,38,fuel*2,10);hud(fuel>0?'Fuel '+Math.ceil(fuel)+'%':'FUEL KHATAM!',66,13)}
+ const lb=state==='fly'?'⬆ UDO (dabaye rakho)':state==='roll'?'🛑 BRAKE':'✈️ START';if($('go').textContent!==lb)$('go').textContent=lb;
+ if(ac){vol.gain.value=!muted&&(state==='fly'||state==='roll')?.07:0;eng.frequency.value=50+(state==='fly'&&fuel>0?+$('th').value:state==='roll'?q.vx*40:0)*1.3}
+}
+try{build()}catch(e){R=null;text='3D load nahi hua, page reload karo'}
+let last=0,acc=0;
+function loop(t){acc+=Math.min(5,(t-last)/16.67);last=t;while(acc>=1){step();acc--}draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+let queue=Promise.resolve();
+function save(score){
+ if(!db||!id){$('msg').textContent='Score save nahi hua (internet ya Firebase check karo).';return}
+ const d={name:$('nm').value.trim().slice(0,20),country:$('co').value.trim().slice(0,30)};
+ queue=queue.then(async()=>{try{
+  const ref=db.doc('scores/'+id),s=await ref.get(),o=s.exists?s.data():{};
+  await ref.set({...d,best:Math.max(score,Number(o.best)||0),plays:(Number(o.plays)||0)+1});
+  $('msg').textContent='Score save ho gaya.'
+ }catch(e){$('msg').textContent='Score save nahi hua. Firebase rules check karo.'}})
+}
+(async()=>{
+ const off=()=>$('msg').textContent='Leaderboard abhi available nahi hai. Game phir bhi khel sakte ho.';
+ try{
+  firebase.initializeApp({apiKey:"AIzaSyA-cg21Oj5jjLjWCpwS3r9HMyLqNm5Qsyc",authDomain:"smooth-landing-f9ae8.firebaseapp.com",projectId:"smooth-landing-f9ae8",storageBucket:"smooth-landing-f9ae8.firebasestorage.app",messagingSenderId:"311997864043",appId:"1:311997864043:web:a960c341dc2cd9d41c392e"});
+  id=(await firebase.auth().signInAnonymously()).user.uid;
+  db=firebase.firestore();
+  db.collection('scores').onSnapshot(sn=>{
+   const r=sn.docs.map(d=>d.data()).sort((a,b)=>b.best-a.best);
+   $('msg').textContent='';
+   $('stats').textContent='Total players: '+r.length+' · Total games: '+r.reduce((n,x)=>n+(Number(x.plays)||0),0)+(r.length?' · Top: '+r[0].name+' ('+r[0].best+')':'');
+   $('tb').replaceChildren(...r.map((x,i)=>{const tr=document.createElement('tr');for(const v of[i+1,x.name,x.country,x.best]){const td=document.createElement('td');td.textContent=v;tr.append(td)}return tr}))
+  },off)
+ }catch(e){off()}
+})();
+</script>
+</body>
+</html>
